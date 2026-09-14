@@ -1,6 +1,3 @@
-## geotagged-crack-detector
-Real-time crack detection using Raspberry Pi, USB camera, TensorFlow Lite model (Edge Impulse), GPS (NEO-6M), and Telegram bot notifications. Includes headless mode and geotagged image capture.
-
 # Geo-Tagged Crack Detection System using Raspberry Pi
 
 A real-time surface crack detection system built using a Raspberry Pi, USB camera, TensorFlow Lite (Edge Impulse) model, NEO-6M GPS module, and Telegram Bot for instant alert notifications. Supports GUI mode and headless (no monitor) mode.

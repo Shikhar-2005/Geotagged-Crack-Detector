@@ -40,11 +40,13 @@ A real-time surface crack detection system built using a Raspberry Pi, USB camer
 ## AI Model (Edge Impulse)
 
   * **Platform:** Edge Impulse
-  * **Model type:** Image classification
-  * **Input resolution:** 96x96
-  * **Format:** Quantized TensorFlow Lite (.tflite)
+  * **Model type:** Image classification, MobileNetV2 transfer learning
+  * **Classes:** No Crack (0), Crack (1), Unknown (2) — the Unknown class (COCO images) stops random objects being called cracks
+  * **Input resolution:** 160x160 RGB
+  * **Format:** int8 quantized TensorFlow Lite (`model/quantized-model.lite`, 2.7 MB)
+  * **Outputs:** class scores `[1, 3]` and a per-class activation map `[1, 3, 160, 160]` used for the heatmap
   * **Performance:**
-      * Accuracy: \~90–95% (depends on dataset)
+      * Edge Impulse validation accuracy: 99.6% (images were split randomly, so near-duplicates can sit in both train and validation sets; expect lower accuracy in the field)
       * Latency: Fast (optimized TFLite + XNNPACK)
   * **Datasets:**
       * Surface Crack Dataset: [https://data.mendeley.com/datasets/5y9wdsg2zt/2](https://data.mendeley.com/datasets/5y9wdsg2zt/2)
@@ -63,11 +65,15 @@ A real-time surface crack detection system built using a Raspberry Pi, USB camer
 ```text
 surface_crack_detection/
 │── model/
-│   └── model_quant.tflite
+│   └── quantized-model.lite
 │── images/
+│── alerts.py                           ← GPS lookup + Telegram alerts (background thread)
 │── gps_helper.py
 │── surface_crack_detection_quant.py    ← GUI version
 │── surface_crack_headless.py           ← No-GUI version
+│── .env.example                        ← copy to .env and add your Telegram details
+│── requirements.txt
+│── ei.desktop                          ← desktop launcher for the GUI version
 │── crack_alert.jpg
 │── crack_alert_headless.jpg
 │── README.md
@@ -75,13 +81,10 @@ surface_crack_detection/
 
 ## GPS Helper Script
 
-The `gps_helper.py` script continuously reads GPS NMEA data and returns:
+The `gps_helper.py` script reads GGA sentences (`$GPGGA` or `$GNGGA`) from `/dev/serial0` and returns `(latitude, longitude)`, or `(None, None)` if there is no fix before the timeout.
 
-  * Latitude
-  * Longitude
-  * Fix status
-
-This is used to embed coordinates inside detection results.
+  * The serial port is opened on first use, so the detector still runs without a GPS (alerts then say `GPS: No Fix`).
+  * GPS is read only when an alert is about to be sent, inside the alert thread in `alerts.py`, so waiting for a fix never pauses the camera or the model.
 
 ## Telegram Notifications
 
@@ -90,7 +93,16 @@ You create a Telegram bot using @BotFather to obtain:
   * BOT\_TOKEN
   * CHAT\_ID
 
-The system uses Python requests to send:
+Put them in a `.env` file next to the scripts (it is gitignored, never commit it):
+
+```bash
+cp .env.example .env
+nano .env     # set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID
+```
+
+Environment variables with the same names also work. Without them the system still detects cracks and saves the alert image, but sends nothing.
+
+An alert is sent when the model predicts Crack above 70% confidence, at most once every 15 seconds. The system uses Python requests to send:
 
   * Crack alert message
   * GPS coordinates
@@ -100,11 +112,14 @@ This allows for remote monitoring.
 
 ## Running the Project
 
-**1. Activate Virtual Environment**
+**1. Activate Virtual Environment and install dependencies**
 
 ```bash
 source ~/surface_crack/venv/bin/activate
+pip install -r requirements.txt
 ```
+
+Enable the UART once with `sudo raspi-config` → Interface Options → Serial Port → login shell: No, serial hardware: Yes.
 
 **2. Navigate to Project**
 
@@ -155,8 +170,8 @@ python3 gps_helper.py
 *Example output:*
 
 ```text
-Waiting for GPS fix…
-27.552644 76.636611
+Waiting for GPS fix...
+Result: 27.552644 76.636611
 ```
 
 **Testing Camera**

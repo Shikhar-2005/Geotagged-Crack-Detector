@@ -1,0 +1,7 @@
+numpy
+opencv-python          # use opencv-python-headless if you only run the headless script
+pyserial
+pynmea2
+requests
+matplotlib
+tflite-runtime         # or install "tensorflow" instead; the scripts accept either

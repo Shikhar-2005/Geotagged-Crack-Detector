@@ -1,8 +1,11 @@
 [Desktop Entry]
 Version=1.0
-Comment=Run Inferencing Quntized Model
+Comment=Run Inferencing Quantized Model
 Terminal=false
-Name=Surface Crack Detection 
-Exec=/home/pi/surface_crack_detection/surface_crack_detection_quant.py 
+Name=Surface Crack Detection
+# Adjust these paths if your user name or folders differ.
+# Path= sets the working folder; the script finds the model, logo and .env next to itself.
+Path=/home/shikhar/surface_crack/surface_crack_detection
+Exec=/home/shikhar/surface_crack/venv/bin/python3 /home/shikhar/surface_crack/surface_crack_detection/surface_crack_detection_quant.py
 Type=Application
-Icon=/home/pi/surface_crack_detection/images/ei_logo.jpg
+Icon=/home/shikhar/surface_crack/surface_crack_detection/ei_logo.jpg

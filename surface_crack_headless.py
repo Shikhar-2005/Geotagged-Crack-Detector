@@ -3,54 +3,22 @@ import time
 import logging
 import cv2
 import numpy as np
-import requests
-from gps_helper import get_gps
-from tensorflow.lite.python.interpreter import Interpreter
 
-# ---------- Telegram config ----------
-TELEGRAM_BOT_TOKEN = "8594741286:AAExb-22mD0KEn_mZiwMOyeALoBhWAd77i8"
-TELEGRAM_CHAT_ID = 5257066612  # your chat id (integer)
+try:
+    from tflite_runtime.interpreter import Interpreter
+except ImportError:
+    from tensorflow.lite.python.interpreter import Interpreter
 
-ALERT_COOLDOWN = 15  # seconds between alerts
-last_alert_time = 0
+from alerts import AlertWorker, CONFIDENCE_THRESHOLD
 
-
-def send_telegram_alert(image_path, label, pred_score, gps_text):
-    """Send a crack alert photo with caption via Telegram."""
-    global last_alert_time
-
-    now = time.time()
-    if now - last_alert_time < ALERT_COOLDOWN:
-        logging.info("Skipping alert due to cooldown")
-        return
-
-    last_alert_time = now
-
-    caption_lines = [
-        f"Alert: {label}",
-        f"Confidence: {pred_score * 100:.1f}%",
-    ]
-    if gps_text:
-        caption_lines.append(gps_text)
-
-    caption = "\n".join(caption_lines)
-    url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendPhoto"
-
-    try:
-        with open(image_path, "rb") as f:
-            files = {"photo": f}
-            data = {"chat_id": TELEGRAM_CHAT_ID, "caption": caption}
-            resp = requests.post(url, files=files, data=data, timeout=10)
-            logging.info(f"Telegram response: {resp.status_code} {resp.text[:120]}")
-    except Exception as e:
-        logging.error(f"Telegram error: {e}")
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+MODEL_FILE = os.path.join(SCRIPT_DIR, "model", "quantized-model.lite")
+ALERT_IMAGE_PATH = os.path.join(SCRIPT_DIR, "crack_alert_headless.jpg")
+WARMUP_FRAMES = 30  # discarded at start-up while auto-exposure settles
 
 
 def load_interpreter():
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-    model_file = os.path.join(script_dir, "model", "quantized-model.lite")
-
-    interpreter = Interpreter(model_path=model_file, num_threads=2)
+    interpreter = Interpreter(model_path=MODEL_FILE, num_threads=2)
     interpreter.allocate_tensors()
 
     input_details = interpreter.get_input_details()
@@ -58,7 +26,6 @@ def load_interpreter():
 
     # Quantization params
     input_scale, input_zero_point = input_details[0]["quantization"]
-    output_0_scale, output_0_zero_point = output_details[0]["quantization"]
     output_1_scale, output_1_zero_point = output_details[1]["quantization"]
 
     return (
@@ -67,11 +34,15 @@ def load_interpreter():
         output_details,
         input_scale,
         input_zero_point,
-        output_0_scale,
-        output_0_zero_point,
         output_1_scale,
         output_1_zero_point,
     )
+
+
+def draw_gps(image_bgr, gps_text):
+    cv2.putText(image_bgr, gps_text, (30, 160), cv2.FONT_HERSHEY_SIMPLEX,
+                0.8, (255, 255, 255), 2, cv2.LINE_AA)
+    return image_bgr
 
 
 def main():
@@ -87,8 +58,6 @@ def main():
         output_details,
         input_scale,
         input_zero_point,
-        output_0_scale,
-        output_0_zero_point,
         output_1_scale,
         output_1_zero_point,
     ) = load_interpreter()
@@ -102,8 +71,14 @@ def main():
         logging.error("Cannot open camera")
         return
 
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-    alert_image_path = os.path.join(script_dir, "crack_alert_headless.jpg")
+    # USB webcams return dark frames until auto-exposure/gain settle.
+    logging.info("Camera warm-up: discarding initial frames...")
+    for _ in range(WARMUP_FRAMES):
+        cap.read()
+
+    # GPS lookup + Telegram run in a background thread, so the loop keeps
+    # inferring while a fix is being acquired.
+    alerts = AlertWorker(ALERT_IMAGE_PATH, draw_gps=draw_gps)
 
     try:
         while True:
@@ -131,10 +106,7 @@ def main():
             interpreter.set_tensor(input_details[0]["index"], input_data)
             interpreter.invoke()
 
-            # Outputs
-            output_0_tensor = interpreter.tensor(output_details[0]["index"])
             output_1_tensor = interpreter.tensor(output_details[1]["index"])
-
             output_1 = output_1_scale * (
                 output_1_tensor().astype(np.float32) - output_1_zero_point
             )
@@ -153,54 +125,16 @@ def main():
             elif pred_class == 0:
                 label = "No Crack"
 
-            gps_text = ""
             # Only alert for crack with decent confidence
-            if pred_class == 1 and pred_score > 0.7:
-                # Get GPS location
-                lat, lon = get_gps(timeout=8)
-                if lat is not None and lon is not None:
-                    gps_text = f"GPS: {lat:.6f}, {lon:.6f}"
-                else:
-                    gps_text = "GPS: No Fix"
-
-                # Draw some text on the frame for context
+            if pred_class == 1 and pred_score > CONFIDENCE_THRESHOLD:
                 vis = frame.copy()
-                cv2.putText(
-                    vis,
-                    label,
-                    (30, 60),
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    1.5,
-                    (0, 0, 255),
-                    3,
-                    cv2.LINE_AA,
-                )
-                cv2.putText(
-                    vis,
-                    f"{pred_score*100:.1f}%",
-                    (30, 110),
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    1.2,
-                    (0, 0, 255),
-                    2,
-                    cv2.LINE_AA,
-                )
-                if gps_text:
-                    cv2.putText(
-                        vis,
-                        gps_text,
-                        (30, 160),
-                        cv2.FONT_HERSHEY_SIMPLEX,
-                        0.8,
-                        (255, 255, 255),
-                        2,
-                        cv2.LINE_AA,
-                    )
+                cv2.putText(vis, label, (30, 60), cv2.FONT_HERSHEY_SIMPLEX,
+                            1.5, (0, 0, 255), 3, cv2.LINE_AA)
+                cv2.putText(vis, f"{pred_score*100:.1f}%", (30, 110),
+                            cv2.FONT_HERSHEY_SIMPLEX, 1.2, (0, 0, 255), 2, cv2.LINE_AA)
 
-                # Save and send
-                cv2.imwrite(alert_image_path, vis)
-                logging.info("Crack detected, sending Telegram alert...")
-                send_telegram_alert(alert_image_path, label, pred_score, gps_text)
+                if alerts.submit(vis, label, pred_score):
+                    logging.info("Crack detected, sending Telegram alert...")
 
             # Small sleep to avoid max CPU
             time.sleep(0.05)
